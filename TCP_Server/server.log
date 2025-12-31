@@ -29,3 +29,17 @@
 [2025-12-31 16:19:11] MOVE OK: player 0 at row=2 col=2 (match_id=1, sock=5)
 [2025-12-31 16:19:14] STOP OK: match stopped (match_id=1, initiator_idx=0)
 [2025-12-31 16:19:29] REGISTER OK: pro
+[2025-12-31 16:26:25] SERVER STARTED on port 8080
+[2025-12-31 16:26:25] SERVER LISTENING on port 8080
+[2025-12-31 16:26:33] CLIENT CONNECTED: 127.0.0.1:55416 (sock=5)
+[2025-12-31 16:26:34] CLIENT CONNECTED: 127.0.0.1:55422 (sock=6)
+[2025-12-31 16:26:38] USER ONLINE: hoang (sock=5)
+[2025-12-31 16:26:38] LOGIN OK: hoang (sock=5)
+[2025-12-31 16:26:40] USER OFFLINE: hoang (sock=5)
+[2025-12-31 16:26:40] LOGOUT: user disconnected (sock=5)
+[2025-12-31 16:26:47] USER ONLINE: hoang (sock=5)
+[2025-12-31 16:26:47] LOGIN OK: hoang (sock=5)
+[2025-12-31 16:26:49] USER OFFLINE: hoang (sock=5)
+[2025-12-31 16:26:49] LOGOUT: user disconnected (sock=5)
+[2025-12-31 16:26:51] CLIENT DISCONNECTED: sock=5
+[2025-12-31 16:26:55] CLIENT DISCONNECTED: sock=6
