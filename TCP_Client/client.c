@@ -38,7 +38,7 @@ void read_line(char *buf, size_t size) {
     }
 }
 
-/* ===== Global states ===== */
+// global states
 volatile int logged_in = 0;
 volatile int current_match_id = -1;
 volatile int in_game = 0;
@@ -52,7 +52,7 @@ struct move {
 struct move game_log[9];
 int move_count = 0;
 
-/* ===== Receiver thread ===== */
+// receiver thread
 void *recv_thread(void *arg) {
     int sock = *(int*)arg;
     free(arg);
@@ -119,7 +119,7 @@ void *recv_thread(void *arg) {
     return NULL;
 }
 
-/* ===== Main ===== */
+// Main
 int main(int argc, char *argv[]) {
     if (argc < 3) {
         printf("Usage: %s <server_ip> <port>\n", argv[0]);
@@ -172,7 +172,7 @@ int main(int argc, char *argv[]) {
                     user, pass);
             send_all(sock, line, strlen(line));
 
-            /* ===== WAIT LOGIN RESULT ===== */
+            // wait login
             if (strcmp(input, "2") == 0) { // LOGIN
                 int waited = 0;
                 while (!logged_in && waited < 2000) {
