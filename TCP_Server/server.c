@@ -11,74 +11,31 @@
 #include <time.h>
 #include <stdarg.h>
 
-#define BACKLOG 10
-#define BUF_SIZE 4096
-#define USERS_FILE "users.txt"
-#define BOARD_N 3
-#define MAX_ONLINE 100
-
-/* ================= LOG ================= */
 static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 static FILE *log_file = NULL;
 
-static void log_message(const char *format, ...) {
-    pthread_mutex_lock(&log_mutex);
-    if (log_file) {
-        time_t now = time(NULL);
-        struct tm *ti = localtime(&now);
-        char ts[32];
-        strftime(ts,sizeof(ts),"%Y-%m-%d %H:%M:%S",ti);
-        fprintf(log_file,"[%s] ",ts);
-        va_list ap;
-        va_start(ap,format);
-        vfprintf(log_file,format,ap);
-        va_end(ap);
-        fprintf(log_file,"\n");
-        fflush(log_file);
-    }
-    pthread_mutex_unlock(&log_mutex);
-}
+#define BOARD_N 3 
 
-/* ================= USER ONLINE ================= */
-typedef struct {
-    char username[128];
-    int sock;
-    int logged_in;
-} online_user_t;
-
-static online_user_t online_users[MAX_ONLINE];
-static int online_count = 0;
-static pthread_mutex_t users_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-static online_user_t* find_online_by_sock(int sock) {
-    for (int i=0;i<online_count;i++)
-        if (online_users[i].sock==sock && online_users[i].logged_in)
-            return &online_users[i];
-    return NULL;
-}
-
-static online_user_t* find_online_by_name(const char *u) {
-    for (int i=0;i<online_count;i++)
-        if (!strcmp(online_users[i].username,u) && online_users[i].logged_in)
-            return &online_users[i];
-    return NULL;
-}
-
-/* ================= MATCH ================= */
-typedef struct match_t {
-    int id;
-    int players[2];
-    int board[BOARD_N][BOARD_N];
-    int turn;
-    int is_finished;
-    int winner;
-    struct match_t *next;
+typedef struct match_t {    
+    int id; 
+    int players[2]; 
+    int board[BOARD_N][BOARD_N];    
+    int turn; 
+    int is_finished; 
+    int winner; 
+    struct match_t *next; 
 } match_t;
 
-static match_t *matches = NULL;
-static pthread_mutex_t matches_mutex = PTHREAD_MUTEX_INITIALIZER;
+static match_t *matches = NULL; 
+pthread_mutex_t users_mutex = PTHREAD_MUTEX_INITIALIZER; 
+static pthread_mutex_t matches_mutex = PTHREAD_MUTEX_INITIALIZER; 
 
-/* ================= PROTOCOL ================= */
+#define BACKLOG 10
+#define BUF_SIZE 4096
+#define USERS_FILE "users.txt"
+#define MAX_ONLINE_USERS 100
+
+// Status codes
 #define STR_LOGIN_OK "110 LOGIN_OK\r\n"
 #define STR_REGISTER_OK "120 REGISTER_OK\r\n"
 #define STR_LOGIN_FAIL_USERNAME "220 LOGIN_FAIL wrong_username\r\n"
@@ -86,315 +43,612 @@ static pthread_mutex_t matches_mutex = PTHREAD_MUTEX_INITIALIZER;
 #define STR_REGISTER_FAIL_EXISTS "221 REGISTER_FAIL user_exists\r\n"
 #define STR_REGISTER_FAIL_EMPTY "222 REGISTER_FAIL empty_field\r\n"
 #define STR_LOGOUT_OK "230 LOGOUT_OK\r\n"
+#define STR_USER_LIST "180 USER_LIST\r\n"
 #define STR_SERVER_ERROR "500 SERVER_ERROR\r\n"
 
-/* ================= UTIL ================= */
-static void trim_crlf(char *s){
-    size_t n=strlen(s);
-    while(n>0 && (s[n-1]=='\n'||s[n-1]=='\r')){s[n-1]='\0';n--;}
+// Match result codes
+#define STR_RESULT_INCONSISTENT "350 RESULT_FAIL inconsistent_state\r\n"
+#define STR_RESULT_INSUFFICIENT "351 RESULT_FAIL insufficient_moves\r\n"
+
+// Online users structure
+typedef struct online_user_t {
+    char username[128];
+    int sockfd;
+    struct online_user_t *next;
+} online_user_t;
+
+static online_user_t *online_users = NULL;
+static pthread_mutex_t online_users_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// Trim CRLF
+static void trim_crlf(char *s) {
+    size_t n = strlen(s);
+    while (n > 0 && (s[n-1]=='\n' || s[n-1]=='\r')) { s[n-1]='\0'; n--; }
 }
 
-ssize_t send_all(int sock,const char *buf,size_t len){
-    size_t t=0;
-    while(t<len){
-        ssize_t s=send(sock,buf+t,len-t,0);
-        if(s<=0) return s;
-        t+=s;
+// Log message with timestamp
+static void log_message(const char *format, ...) {
+    pthread_mutex_lock(&log_mutex);
+    if (log_file) {
+        time_t now = time(NULL);
+        struct tm *timeinfo = localtime(&now);
+        char timestamp[32];
+        strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", timeinfo);
+        fprintf(log_file, "[%s] ", timestamp);
+        va_list args;
+        va_start(args, format);
+        vfprintf(log_file, format, args);
+        va_end(args);
+        fprintf(log_file, "\n");
+        fflush(log_file);
     }
-    return t;
+    pthread_mutex_unlock(&log_mutex);
 }
 
-void send_status(int sock,const char *msg){
-    send_all(sock,msg,strlen(msg));
-}
-
-/* ================= USER FILE ================= */
-int user_exists(const char *u){
-    FILE *f=fopen(USERS_FILE,"r");
-    if(!f) return 0;
-    char fu[128],fp[128];
-    while(fscanf(f,"%s %s",fu,fp)!=EOF){
-        if(!strcmp(fu,u)){fclose(f);return 1;}
+// Check if username exists
+int user_exists(const char *username) {
+    FILE *f = fopen(USERS_FILE, "r");
+    if (!f) return 0;
+    char u[128], p[128];
+    int found = 0;
+    while (fscanf(f, "%s %s", u, p) != EOF) {
+        if (strcmp(u, username) == 0) { found = 1; break; }
     }
     fclose(f);
-    return 0;
+    return found;
 }
 
-int check_user_pass(const char *u,const char *p){
-    FILE *f=fopen(USERS_FILE,"r");
-    if(!f) return 0;
-    char fu[128],fp[128];
-    while(fscanf(f,"%s %s",fu,fp)!=EOF){
-        if(!strcmp(fu,u)){
-            fclose(f);
-            return strcmp(fp,p)==0 ? 1 : -1;
+// Check user password
+int check_user_pass(const char *username, const char *password) {
+    FILE *f = fopen(USERS_FILE, "r");
+    if (!f) return 0;
+    char u[128], p[128];
+    int ok = 0;
+    while (fscanf(f, "%s %s", u, p) != EOF) {
+        if (strcmp(u, username) == 0) {
+            if (strcmp(p, password) == 0) ok = 1;
+            else ok = -1;
+            break;
         }
     }
     fclose(f);
-    return 0;
+    return ok;
 }
 
-int register_user(const char *u,const char *p){
-    if(strlen(u)==0||strlen(p)==0) return -2;
+// Register user
+int register_user(const char *username, const char *password) {
+    if (strlen(username)==0 || strlen(password)==0) {
+        log_message("REGISTER FAIL: empty fields for user: %s", username);
+        return -2; // empty
+    }
     pthread_mutex_lock(&users_mutex);
-    if(user_exists(u)){pthread_mutex_unlock(&users_mutex);return 0;}
-    FILE *f=fopen(USERS_FILE,"a");
-    if(!f){pthread_mutex_unlock(&users_mutex);return -1;}
-    fprintf(f,"%s %s\n",u,p);
+    if (user_exists(username)) {
+        pthread_mutex_unlock(&users_mutex);
+        log_message("REGISTER FAIL: user already exists: %s", username);
+        return 0;
+    }
+    FILE *f = fopen(USERS_FILE, "a");
+    if (!f) {
+        pthread_mutex_unlock(&users_mutex);
+        log_message("REGISTER FAIL: cannot open users file for user: %s", username);
+        return -1;
+    }
+    fprintf(f, "%s %s\n", username, password);
     fclose(f);
     pthread_mutex_unlock(&users_mutex);
-    log_message("REGISTER OK: %s",u);
+    log_message("REGISTER OK: %s", username);
     return 1;
 }
 
-/* ================= MATCH LOGIC ================= */
-static match_t* find_match_locked(int id){
-    for(match_t *m=matches;m;m=m->next)
-        if(m->id==id) return m;
+// Send all data
+ssize_t send_all(int sock, const char *buf, size_t len) {
+    size_t total = 0;
+    while (total < len) {
+        ssize_t s = send(sock, buf + total, len - total, 0);
+        if (s <= 0) return s;
+        total += s;
+    }
+    return total;
+}
+
+// Send status to client
+void send_status(int client_sock, const char *msg) {
+    send_all(client_sock, msg, strlen(msg));
+}
+
+// Add online user
+static void add_online_user(const char *username, int sockfd) {
+    pthread_mutex_lock(&online_users_mutex);
+    
+    // Check if user already online
+    online_user_t *curr = online_users;
+    while (curr) {
+        if (strcmp(curr->username, username) == 0) {
+            curr->sockfd = sockfd;
+            pthread_mutex_unlock(&online_users_mutex);
+            return;
+        }
+        curr = curr->next;
+    }
+    
+    // Add new user
+    online_user_t *new_user = malloc(sizeof(online_user_t));
+    if (new_user) {
+        strncpy(new_user->username, username, sizeof(new_user->username) - 1);
+        new_user->username[sizeof(new_user->username) - 1] = '\0';
+        new_user->sockfd = sockfd;
+        new_user->next = online_users;
+        online_users = new_user;
+        log_message("USER ONLINE: %s (sock=%d)", username, sockfd);
+    }
+    
+    pthread_mutex_unlock(&online_users_mutex);
+}
+
+// Remove online user
+static void remove_online_user(int sockfd) {
+    pthread_mutex_lock(&online_users_mutex);
+    
+    online_user_t **pp = &online_users;
+    while (*pp) {
+        if ((*pp)->sockfd == sockfd) {
+            online_user_t *to_remove = *pp;
+            log_message("USER OFFLINE: %s (sock=%d)", to_remove->username, sockfd);
+            *pp = to_remove->next;
+            free(to_remove);
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    
+    pthread_mutex_unlock(&online_users_mutex);
+}
+
+// Get online users list
+static char *get_online_users_list() {
+    pthread_mutex_lock(&online_users_mutex);
+    
+    static char list[4096];
+    memset(list, 0, sizeof(list));
+    
+    online_user_t *curr = online_users;
+    int count = 0;
+    char temp[512];
+    
+    strcat(list, "=== ONLINE PLAYERS ===\r\n");
+    strcat(list, "----------------------\r\n");
+    
+    while (curr) {
+        snprintf(temp, sizeof(temp), "%d. %s\r\n", ++count, curr->username);
+        strcat(list, temp);
+        curr = curr->next;
+    }
+    
+    if (count == 0) {
+        strcat(list, "No players online\r\n");
+    } else {
+        char summary[64];
+        snprintf(summary, sizeof(summary), "\nTotal: %d player(s)\r\n", count);
+        strcat(list, summary);
+    }
+    
+    pthread_mutex_unlock(&online_users_mutex);
+    return list;
+}
+
+static match_t *find_match_locked(int id) {
+    match_t *m = matches;
+    while (m) {
+        if (m->id == id) return m;
+        m = m->next;
+    }
     return NULL;
 }
 
-static match_t* create_match_locked(int id){
-    match_t *m=calloc(1,sizeof(match_t));
-    m->id=id;
-    m->players[0]=m->players[1]=0;
-    m->turn=0;
-    m->winner=-1;
-    m->next=matches;
-    matches=m;
+// create a new match and add to list
+static match_t *create_match_locked(int id) {
+    match_t *m = calloc(1, sizeof(match_t)); 
+    if (!m) return NULL; 
+    m->id = id;
+    m->players[0] = m->players[1] = 0; 
+    memset(m->board, 0, sizeof(m->board));
+    m->turn = 0;
+    m->is_finished = 0;
+    m->winner = -1;
+    m->next = matches;
+    matches = m;
     return m;
 }
 
-static int assign_player_to_match(int id,int sock){
+// assign client socket to a match
+static int assign_player_to_match(int id, int sock) {
     pthread_mutex_lock(&matches_mutex);
-    match_t *m=find_match_locked(id);
-    if(!m) m=create_match_locked(id);
-    if(m->players[0]==sock){pthread_mutex_unlock(&matches_mutex);return 0;}
-    if(m->players[1]==sock){pthread_mutex_unlock(&matches_mutex);return 1;}
-    if(m->players[0]==0){m->players[0]=sock;pthread_mutex_unlock(&matches_mutex);return 0;}
-    if(m->players[1]==0){m->players[1]=sock;pthread_mutex_unlock(&matches_mutex);return 1;}
+    match_t *m = find_match_locked(id);
+    if (!m) m = create_match_locked(id);
+    if (!m) { pthread_mutex_unlock(&matches_mutex); return -2; }
+
+    if (m->players[0] == sock) { pthread_mutex_unlock(&matches_mutex); return 0; }
+    if (m->players[1] == sock) { pthread_mutex_unlock(&matches_mutex); return 1; }
+
+    if (m->players[0] == 0) { m->players[0] = sock; pthread_mutex_unlock(&matches_mutex); return 0; }
+    if (m->players[1] == 0) { m->players[1] = sock; pthread_mutex_unlock(&matches_mutex); return 1; }
+
     pthread_mutex_unlock(&matches_mutex);
-    return -1;
+    return -1; // full
 }
 
-static int check_win(match_t *m,int idx){
-    int mark=idx+1;
-    for(int i=0;i<BOARD_N;i++){
-        int c=0;
-        for(int j=0;j<BOARD_N;j++) if(m->board[i][j]==mark) c++;
-        if(c==BOARD_N) return 1;
-    }
-    for(int j=0;j<BOARD_N;j++){
-        int c=0;
-        for(int i=0;i<BOARD_N;i++) if(m->board[i][j]==mark) c++;
-        if(c==BOARD_N) return 1;
-    }
-    int c=0;
-    for(int i=0;i<BOARD_N;i++) if(m->board[i][i]==mark) c++;
-    if(c==BOARD_N) return 1;
-    c=0;
-    for(int i=0;i<BOARD_N;i++) if(m->board[i][BOARD_N-1-i]==mark) c++;
-    return c==BOARD_N;
-}
-
-/* ================= COMMAND HANDLER ================= */
-static int process_move(int sock,int match_id,int r,int c){
+static void remove_player_from_matches(int sock) {
     pthread_mutex_lock(&matches_mutex);
-    match_t *m=find_match_locked(match_id);
-    if(!m){pthread_mutex_unlock(&matches_mutex);send_status(sock,"240 MOVE_FAIL not_in_match\r\n");return -1;}
-    int idx = (m->players[0]==sock)?0:(m->players[1]==sock)?1:-1;
-    if(idx==-1){pthread_mutex_unlock(&matches_mutex);send_status(sock,"240 MOVE_FAIL not_in_match\r\n");return -1;}
-    if(m->turn!=idx){pthread_mutex_unlock(&matches_mutex);send_status(sock,"241 MOVE_FAIL not_your_turn\r\n");return 0;}
-    if(r<0||r>=BOARD_N||c<0||c>=BOARD_N||m->board[r][c]!=0){
+    match_t **pp = &matches;
+    while (*pp) {
+        match_t *m = *pp;
+        if (m->players[0] == sock) m->players[0] = 0;
+        if (m->players[1] == sock) m->players[1] = 0;
+
+        if (m->players[0] == 0 && m->players[1] == 0) {
+            *pp = m->next;
+            free(m);
+            continue;
+        }
+        pp = &m->next;
+    }
+    pthread_mutex_unlock(&matches_mutex);
+}
+
+// Check if a player has won (3 in a row/col/diag)
+static int check_win(match_t *m, int player_idx) {
+    int player_mark = player_idx + 1; 
+    // Check rows
+    for (int i = 0; i < BOARD_N; i++) {
+        int count = 0;
+        for (int j = 0; j < BOARD_N; j++) {
+            if (m->board[i][j] == player_mark) count++;
+        }
+        if (count == BOARD_N) return 1;
+    }
+
+    // Check columns
+    for (int j = 0; j < BOARD_N; j++) {
+        int count = 0;
+        for (int i = 0; i < BOARD_N; i++) {
+            if (m->board[i][j] == player_mark) count++;
+        }
+        if (count == BOARD_N) return 1;
+    }
+  
+
+    // Check main diagonal (top-left to bottom-right)
+    int count = 0;
+    for (int i = 0; i < BOARD_N; i++) {
+        if (m->board[i][i] == player_mark) count++;
+    }
+    if (count == BOARD_N) return 1;
+
+
+    // Check anti-diagonal (top-right to bottom-left)
+    count = 0;
+    for (int i = 0; i < BOARD_N; i++) {
+        if (m->board[i][BOARD_N-1-i] == player_mark) count++;
+    }
+    if (count == BOARD_N) return 1;
+    return 0;
+}
+
+// Process MOVE command
+static int process_move(int client_sock, int match_id, int r, int c) { 
+    char buf[256]; 
+    pthread_mutex_lock(&matches_mutex); 
+
+    match_t *m = find_match_locked(match_id); 
+    if (!m) { 
+        pthread_mutex_unlock(&matches_mutex); 
+        send_status(client_sock, "240 MOVE_FAIL not_in_match\r\n"); 
+        return -1;
+    }
+
+    int idx = -1; 
+    if (m->players[0] == client_sock) idx = 0; 
+    else if (m->players[1] == client_sock) idx = 1; 
+
+    if (idx == -1) { 
         pthread_mutex_unlock(&matches_mutex);
-        send_status(sock,"243 MOVE_FAIL invalid\r\n");
+        send_status(client_sock, "240 MOVE_FAIL not_in_match\r\n");
+        return -1;
+    }
+
+    if (m->turn != idx) { 
+        pthread_mutex_unlock(&matches_mutex);
+        log_message("MOVE FAIL: not your turn (sock=%d, match_id=%d)", client_sock, match_id);
+        send_status(client_sock, "241 MOVE_FAIL not_your_turn\r\n");
         return 0;
     }
-    m->board[r][c]=idx+1;
-    int opp=m->players[1-idx];
-    int win=check_win(m,idx);
-    m->turn=1-m->turn;
+
+    if (r < 0 || r >= BOARD_N || c < 0 || c >= BOARD_N) { 
+        pthread_mutex_unlock(&matches_mutex);
+        log_message("MOVE FAIL: out of range (sock=%d, match_id=%d, row=%d, col=%d)", client_sock, match_id, r, c);
+        send_status(client_sock, "242 MOVE_FAIL out_of_range\r\n");
+        return 0;
+    }
+
+    if (m->board[r][c] != 0) { 
+        pthread_mutex_unlock(&matches_mutex);
+        log_message("MOVE FAIL: position occupied (sock=%d, match_id=%d, row=%d, col=%d)", client_sock, match_id, r, c);
+        send_status(client_sock, "243 MOVE_FAIL position_occupied\r\n");
+        return 0;
+    }
+
+    // Make the move
+    m->board[r][c] = idx + 1;
+    int opponent = m->players[1 - idx];
+    int is_win = check_win(m, idx); 
+    m->turn = 1 - m->turn; 
+    log_message("MOVE OK: player %d at row=%d col=%d (match_id=%d, sock=%d)", idx, r, c, match_id, client_sock);
+    
+    if (is_win) {
+        m->is_finished = 1; 
+        m->winner = idx; 
+        log_message("MATCH RESULT: player %d wins (match_id=%d)", idx, match_id);
+    }
+
     pthread_mutex_unlock(&matches_mutex);
 
-    send_status(sock,"150 MOVE_OK\r\n");
-    if(opp){
-        char b[64];
-        snprintf(b,sizeof(b),"OPPONENT_MOVE row %d col %d\r\n",r,c);
-        send_status(opp,b);
+    send_status(client_sock, "150 MOVE_OK\r\n");
+
+    if (opponent != 0) { 
+        snprintf(buf, sizeof(buf), "OPPONENT_MOVE row %d col %d\r\n", r, c);
+        send_status(opponent, buf); 
     }
-    if(win){
-        char w[128],l[128];
-        snprintf(w,sizeof(w),"160 MATCH_RESULT id %d result WIN\r\n",match_id);
-        snprintf(l,sizeof(l),"160 MATCH_RESULT id %d result LOSE\r\n",match_id);
-        send_status(sock,w);
-        if(opp) send_status(opp,l);
+    
+    if (is_win) {
+        char winner_msg[256];
+        char loser_msg[256];
+        snprintf(winner_msg, sizeof(winner_msg), "160 MATCH_RESULT id %d result WIN\nPress Enter to continue...\r\n", match_id);
+        snprintf(loser_msg, sizeof(loser_msg), "160 MATCH_RESULT id %d result LOSE\nPress Enter to continue...\r\n", match_id);
+        send_status(client_sock, winner_msg);
+        if (opponent != 0) {
+            send_status(opponent, loser_msg);
+        }
+        // Remove match from list
+        pthread_mutex_lock(&matches_mutex); 
+        match_t **pp = &matches; 
+        while (*pp) { 
+            if ((*pp)->id == match_id) { 
+                match_t *tmp = *pp; 
+                *pp = tmp->next; 
+                free(tmp); 
+                break;
+            }
+            pp = &(*pp)->next; 
+        }
+        pthread_mutex_unlock(&matches_mutex);
     }
     return 1;
 }
 
-static int process_stop(int sock,int match_id){
+// Process STOP command
+static int process_stop(int client_sock, int match_id) {
     pthread_mutex_lock(&matches_mutex);
-    match_t **pp=&matches;
-    while(*pp){
-        if((*pp)->id==match_id){
-            match_t *m=*pp;
-            int opp=(m->players[0]==sock)?m->players[1]:m->players[0];
-            *pp=m->next;
-            free(m);
-            pthread_mutex_unlock(&matches_mutex);
-            send_status(sock,"170 STOP_OK\r\n");
-            if(opp){
-                char b[64];
-                snprintf(b,sizeof(b),"171 MATCH_STOPPED match %d\r\n",match_id);
-                send_status(opp,b);
-            }
-            return 1;
+    match_t *m = find_match_locked(match_id);
+    if (!m) {
+        pthread_mutex_unlock(&matches_mutex);
+        log_message("STOP FAIL: match not found (match_id=%d)", match_id);
+        send_status(client_sock, "360 STOP_FAIL match_not_found\r\n");
+        return -1;
+    }
+    
+    int idx = -1;
+    if (m->players[0] == client_sock) idx = 0;
+    else if (m->players[1] == client_sock) idx = 1;
+    
+    if (idx == -1) {
+        pthread_mutex_unlock(&matches_mutex);
+        log_message("STOP FAIL: player not in match (match_id=%d)", match_id);
+        send_status(client_sock, "360 STOP_FAIL not_in_match\r\n");
+        return -1;
+    }
+    
+    int opponent = m->players[1 - idx];
+    
+    // Remove match from list
+    match_t **pp = &matches;
+    while (*pp) {
+        if ((*pp)->id == match_id) {
+            match_t *tmp = *pp;
+            *pp = tmp->next;
+            log_message("STOP OK: match stopped (match_id=%d, initiator_idx=%d)", match_id, idx);
+            free(tmp);
+            break;
         }
-        pp=&(*pp)->next;
+        pp = &(*pp)->next;
     }
     pthread_mutex_unlock(&matches_mutex);
-    send_status(sock,"360 STOP_FAIL match_not_found\r\n");
-    return -1;
+    
+    send_status(client_sock, "170 STOP_OK\r\n");
+    if (opponent != 0) {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "171 MATCH_STOPPED match %d\r\n", match_id);
+        send_status(opponent, buf);
+    }
+    return 1;
 }
 
-/* ================= LINE DISPATCH ================= */
-void handle_line(int sock,const char *line){
-    int mid,r,c;
-    if(sscanf(line,"MOVE match %d row %d col %d",&mid,&r,&c)==3){
-        assign_player_to_match(mid,sock);
-        process_move(sock,mid,r,c);
-        return;
-    }
-    if(sscanf(line,"STOP match %d",&mid)==1){
-        process_stop(sock,mid);
-        return;
-    }
+// Handle a single line from client
+void handle_line(int client_sock, const char *line) {
+    // MOVE command
+    if (strncmp(line, "MOVE", 4) == 0) {
+        int match_id, r, c;
+        if (sscanf(line, "MOVE match %d row %d col %d",
+                   &match_id, &r, &c) == 3) {
 
-    char cmd[16],u[128],p[128];
-    if(sscanf(line,"%15s %127s %127s",cmd,u,p)<1) return;
-
-    if(!strcmp(cmd,"REGISTER")){
-        int r=register_user(u,p);
-        if(r==1) send_status(sock,STR_REGISTER_OK);
-        else if(r==0) send_status(sock,STR_REGISTER_FAIL_EXISTS);
-        else send_status(sock,STR_REGISTER_FAIL_EMPTY);
-        return;
-    }
-
-    if(!strcmp(cmd,"LOGIN")){
-        int r=check_user_pass(u,p);
-        if(r==1){
-            pthread_mutex_lock(&users_mutex);
-            if(find_online_by_name(u)){
-                pthread_mutex_unlock(&users_mutex);
-                send_status(sock,"213 LOGIN_FAIL already_logged_in\r\n");
+            int assigned = assign_player_to_match(match_id, client_sock);
+            if (assigned < -1) {
+                send_status(client_sock, STR_SERVER_ERROR);
                 return;
             }
-            strcpy(online_users[online_count].username,u);
-            online_users[online_count].sock=sock;
-            online_users[online_count].logged_in=1;
-            online_count++;
-            pthread_mutex_unlock(&users_mutex);
-            send_status(sock,STR_LOGIN_OK);
+            process_move(client_sock, match_id, r, c);
+            return;
+        } else {
+            send_status(client_sock, "244 MOVE_FAIL format_error\r\n");
             return;
         }
-        if(r==-1) send_status(sock,STR_LOGIN_FAIL_PASSWORD);
-        else send_status(sock,STR_LOGIN_FAIL_USERNAME);
-        return;
     }
 
-    if(!strcmp(cmd,"LOGOUT")){
-        pthread_mutex_lock(&users_mutex);
-        online_user_t *ou=find_online_by_sock(sock);
-        if(ou){ou->logged_in=0;ou->sock=-1;}
-        pthread_mutex_unlock(&users_mutex);
-        send_status(sock,STR_LOGOUT_OK);
-        return;
-    }
-
-    if(!strcmp(cmd,"LIST_PLAYERS")){
-        pthread_mutex_lock(&users_mutex);
-        if(!find_online_by_sock(sock)){
-            pthread_mutex_unlock(&users_mutex);
-            send_status(sock,"221 LIST_FAIL not_logged_in\r\n");
+    // STOP command
+    if (strncmp(line, "STOP", 4) == 0) {
+        int match_id;
+        if (sscanf(line, "STOP match %d", &match_id) == 1) {
+            process_stop(client_sock, match_id);
+            return;
+        } else {
+            send_status(client_sock, "360 STOP_FAIL format_error\r\n");
             return;
         }
-        char b[BUF_SIZE]="100 PLAYER_LIST [";
-        int first=1;
-        for(int i=0;i<online_count;i++){
-            if(online_users[i].logged_in && online_users[i].sock!=sock){
-                if(!first) strcat(b,",");
-                strcat(b,online_users[i].username);
-                first=0;
-            }
-        }
-        strcat(b,"]\r\n");
-        pthread_mutex_unlock(&users_mutex);
-        if(first) send_status(sock,"101 PLAYER_LIST []\r\n");
-        else send_status(sock,b);
+    }
+
+    // LIST command
+    if (strncmp(line, "LIST", 4) == 0) {
+        char *user_list = get_online_users_list();
+        char response[4500];
+        snprintf(response, sizeof(response), "%s%s", STR_USER_LIST, user_list);
+        send_status(client_sock, response);
         return;
     }
 
-    send_status(sock,STR_SERVER_ERROR);
+    // REGISTER / LOGIN / LOGOUT
+    char cmd[16], u[128], p[128];
+    if (sscanf(line, "%15s %127s %127s", cmd, u, p) < 1) {
+        send_status(client_sock, STR_SERVER_ERROR);
+        return;
+    }
+
+    if (strcmp(cmd, "REGISTER") == 0) {
+        if (strlen(u)==0 || strlen(p)==0) {
+            send_status(client_sock, STR_REGISTER_FAIL_EMPTY);
+            return;
+        }
+        int r = register_user(u, p);
+        if (r==1) send_status(client_sock, STR_REGISTER_OK);
+        else if (r==0) send_status(client_sock, STR_REGISTER_FAIL_EXISTS);
+        else send_status(client_sock, STR_SERVER_ERROR);
+        return;
+    }
+
+    if (strcmp(cmd, "LOGIN") == 0) {
+        int r = check_user_pass(u, p);
+        if (r==1) {
+            send_status(client_sock, STR_LOGIN_OK);
+            add_online_user(u, client_sock);
+            log_message("LOGIN OK: %s (sock=%d)", u, client_sock);
+        }
+        else if (r==-1) {
+            send_status(client_sock, STR_LOGIN_FAIL_PASSWORD);
+            log_message("LOGIN FAIL: wrong password for user: %s", u);
+        }
+        else {
+            send_status(client_sock, STR_LOGIN_FAIL_USERNAME);
+            log_message("LOGIN FAIL: user not found: %s", u);
+        }
+        return;
+    }
+
+    if (strcmp(cmd, "LOGOUT") == 0) {
+        remove_online_user(client_sock);
+        send_status(client_sock, STR_LOGOUT_OK);
+        log_message("LOGOUT: user disconnected (sock=%d)", client_sock);
+        return;
+    }
+
+    send_status(client_sock, STR_SERVER_ERROR);
 }
 
-/* ================= CLIENT THREAD ================= */
-void* client_thread(void *arg){
-    int sock=*(int*)arg;
+
+// Thread to handle client
+void *client_thread(void *arg) {
+    int client_sock = *(int*)arg;
     free(arg);
 
-    char buf[BUF_SIZE],line[BUF_SIZE];
-    size_t pos=0;
-    while(1){
-        ssize_t n=recv(sock,buf,sizeof(buf),0);
-        if(n<=0) break;
-        for(ssize_t i=0;i<n;i++){
-            if(pos<BUF_SIZE-1) line[pos++]=buf[i];
-            if(pos>=2 && line[pos-2]=='\r' && line[pos-1]=='\n'){
-                line[pos]='\0';
-                trim_crlf(line);
-                if(strlen(line)) handle_line(sock,line);
-                pos=0;
+    char buf[BUF_SIZE];
+    char linebuf[BUF_SIZE];
+    size_t linepos = 0;
+
+    while (1) {
+        ssize_t n = recv(client_sock, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; i++) {
+            if (linepos < BUF_SIZE-1) linebuf[linepos++] = buf[i];
+            if (linepos >= 2 && linebuf[linepos-2]=='\r' && linebuf[linepos-1]=='\n') {
+                linebuf[linepos] = '\0';
+                trim_crlf(linebuf);
+                if (strlen(linebuf)>0) handle_line(client_sock, linebuf);
+                linepos = 0;
             }
         }
     }
 
-    pthread_mutex_lock(&users_mutex);
-    online_user_t *ou=find_online_by_sock(sock);
-    if(ou){ou->logged_in=0;ou->sock=-1;}
-    pthread_mutex_unlock(&users_mutex);
-
-    close(sock);
+    close(client_sock);
+    remove_player_from_matches(client_sock);
+    remove_online_user(client_sock);
+    log_message("CLIENT DISCONNECTED: sock=%d", client_sock);
+    printf("[SERVER] Client disconnected: sock=%d\n", client_sock);
     return NULL;
+
 }
 
-/* ================= MAIN ================= */
-int main(int argc,char *argv[]){
-    if(argc<2){printf("Usage: %s <port>\n",argv[0]);return 1;}
-    int port=atoi(argv[1]);
+// Main function
+int main(int argc, char *argv[]) {
+    if (argc<2) { fprintf(stderr,"Usage: %s <port>\n", argv[0]); return 1; }
+    int port = atoi(argv[1]);
 
-    log_file=fopen("server.log","a");
-    log_message("SERVER STARTED on port %d",port);
+    // Initialize log file
+    log_file = fopen("server.log", "a");
+    if (log_file) {
+        log_message("SERVER STARTED on port %d", port);
+    } else {
+        fprintf(stderr, "Warning: cannot open log file server.log\n");
+    }
 
-    int s=socket(AF_INET,SOCK_STREAM,0);
-    int opt=1;
-    setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&opt,sizeof(opt));
+    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (server_fd < 0) { perror("socket"); return 1; }
 
-    struct sockaddr_in addr={0};
-    addr.sin_family=AF_INET;
-    addr.sin_addr.s_addr=INADDR_ANY;
-    addr.sin_port=htons(port);
+    int opt = 1;
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
-    bind(s,(struct sockaddr*)&addr,sizeof(addr));
-    listen(s,BACKLOG);
+    struct sockaddr_in addr;
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(port);
 
-    printf("[SERVER] Listening on %d\n",port);
+    if (bind(server_fd, (struct sockaddr*)&addr, sizeof(addr))<0) {
+        perror("bind"); close(server_fd); return 1;
+    }
 
-    while(1){
-        int *cs=malloc(sizeof(int));
-        *cs=accept(s,NULL,NULL);
+    if (listen(server_fd, BACKLOG)<0) { perror("listen"); close(server_fd); return 1; }
+
+    log_message("SERVER LISTENING on port %d", port);
+    printf("[SERVER] Listening on port %d...\n", port);
+
+    while(1) {
+        struct sockaddr_in cli_addr;
+        socklen_t cli_len = sizeof(cli_addr);
+        int *client_sock = malloc(sizeof(int));
+        if (!client_sock) continue;
+        *client_sock = accept(server_fd, (struct sockaddr*)&cli_addr, &cli_len);
+        if (*client_sock < 0) { perror("accept"); free(client_sock); continue; }
+
+        char ipstr[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &cli_addr.sin_addr, ipstr, sizeof(ipstr));
+        log_message("CLIENT CONNECTED: %s:%d (sock=%d)", ipstr, ntohs(cli_addr.sin_port), *client_sock);
+        printf("[SERVER] Client connected: %s:%d\n", ipstr, ntohs(cli_addr.sin_port));
+
         pthread_t th;
-        pthread_create(&th,NULL,client_thread,cs);
+        pthread_create(&th, NULL, client_thread, client_sock);
         pthread_detach(th);
     }
+
+    close(server_fd);
+    if (log_file) {
+        log_message("SERVER STOPPED");
+        fclose(log_file);
+    }
+    return 0;
 }
