@@ -1,0 +1,21 @@
+# Compiled binaries & object files
+TCP_Server/server
+TCP_Client/client
+*.o
+*.out
+*.exe
+
+# Log files (server log & match logs)
+*.log
+TCP_Server/server.log
+TCP_Server/match_logs/
+TCP_Client/match_logs/
+match_logs/
+
+# Temporary & backup files
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+.DS_Store

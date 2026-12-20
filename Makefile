@@ -11,7 +11,7 @@ CLIENT_DIR = TCP_Client
 COMMON_SRCS = $(COMMON_DIR)/net_utils.c
 COMMON_HDRS = $(COMMON_DIR)/protocol.h $(COMMON_DIR)/net_utils.h
 
-.PHONY: all server client run_server run_client clean
+.PHONY: all server client run_server run_client clean clean-logs clean-all
 
 # Targets
 all: server client
@@ -38,3 +38,14 @@ run_client: client
 clean:
 	rm -f $(SERVER_DIR)/server
 	rm -f $(CLIENT_DIR)/client
+	rm -f *.o $(COMMON_DIR)/*.o $(SERVER_DIR)/*.o $(CLIENT_DIR)/*.o
+
+# Xoa file log va file tam sau khi demo (giu nguyen users.txt)
+clean-logs:
+	rm -f $(SERVER_DIR)/server.log
+	rm -f $(SERVER_DIR)/match_logs/*.log
+	rm -f $(CLIENT_DIR)/match_logs/*.log
+	rm -f *.tmp $(SERVER_DIR)/*.tmp $(CLIENT_DIR)/*.tmp *.bak
+
+# Don sach toan bo file build, log va file tam
+clean-all: clean clean-logs

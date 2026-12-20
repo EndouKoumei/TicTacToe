@@ -60,6 +60,7 @@ TicTacToe/
 
 ### Danh mục tài liệu chi tiết
 - [Đặc tả Giao thức, FSM & Sequence Diagrams](docs/PROTOCOL.md)
+- [Kịch bản Thuyết trình & Kiểm thử Báo cáo (Nhóm 3 người)](docs/DEMO_SCRIPT.md)
 - [Tài liệu chi tiết phần Server](TCP_Server/README.md)
 - [Tài liệu chi tiết phần Client](TCP_Client/README.md)
 
@@ -75,6 +76,11 @@ make all
 Để dọn file thực thi và biên dịch lại từ đầu:
 ```bash
 make clean && make all
+```
+Để xóa các file log và file tạm sau khi demo (vẫn giữ nguyên `TCP_Server/users.txt`):
+```bash
+make clean-logs      # Chỉ xóa server.log, match_logs/*.log và file tạm (*.tmp, *.bak)
+make clean-all       # Xóa cả file thực thi lẫn file log và file tạm
 ```
 
 ### 4.2. Khởi chạy Server
